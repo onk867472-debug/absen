@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<title>ASN Digital Pro - Multi OPD</title>
+<meta name="claude:search" content="Aplikasi absensi ASN multi OPD Kabupaten Lombok Tengah dengan Supabase: absen datang dan pulang berbasis lokasi kantor, rekap per OPD dan kecamatan, admin bertingkat.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#12263a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<style>
+:root{--ink:#12263a;--paper:#f5f6f2;--acc:#0f766e;--line:#d9ddd5;--warn:#b45309}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--paper);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+header b{font-size:17px}header small{opacity:.75;display:block}
+nav{display:flex;gap:4px;padding:8px;overflow-x:auto;background:#fff;border-bottom:1px solid var(--line)}
+nav button{border:0;background:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer;white-space:nowrap}
+nav button.on{background:var(--acc);color:#fff}
+main{max-width:900px;margin:auto;padding:14px}
+.box{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:12px}
+input,select,button.b{font:inherit;padding:9px 10px;border:1px solid var(--line);border-radius:6px;width:100%;margin:3px 0 8px}
+button.b{background:var(--acc);color:#fff;border:0;cursor:pointer;width:auto;padding:9px 16px}
+button.b.g{background:#fff;color:var(--ink);border:1px solid var(--line)}
+button.b:disabled{opacity:.45;cursor:not-allowed}
+button.big{width:100%;padding:16px;font-size:17px}
+.clock{font-size:38px;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:7px;border-bottom:1px solid var(--line);text-align:left}
+.tw{overflow-x:auto}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.row label input[type=checkbox]{width:auto;margin-right:4px}
+.msg{padding:9px 12px;border-radius:6px;margin:8px 0;background:#e6f4f1;border:1px solid #b5dcd5}.msg.e{background:#fdecd8;color:var(--warn);border-color:#f0c999}
+#toast{position:fixed;top:8px;left:8px;right:8px;max-width:600px;margin:auto;z-index:9}
+:focus-visible{outline:3px solid #f59e0b}.hide{display:none}
+</style></head><body>
+<header><div><b>ASN Digital Pro</b><small id="sub">Kabupaten Lombok Tengah</small></div><button class="b g hide" id="out">Keluar</button></header>
+<nav id="nav" class="hide"></nav>
+<div id="toast" aria-live="polite"></div>
+<main id="app"></main>
+<script>
+// ====== ISI DUA BARIS INI DARI SUPABASE (Project Settings > API) ======
+const SUPABASE_URL="ISI_URL_SUPABASE", SUPABASE_KEY="ISI_ANON_KEY";
+// =======================================================================
+const $=s=>document.querySelector(s), app=$('#app');
+const SIAP=!(SUPABASE_URL.startsWith('ISI_')||SUPABASE_KEY.startsWith('ISI_'));
+const db=SIAP?supabase.createClient(SUPABASE_URL,SUPABASE_KEY):null;
+const TZ='Asia/Makassar';
+let me=null, opds=[], tab='beranda';
+const ROLE={pegawai:'Pegawai',admin_opd:'Admin OPD',super_admin:'Super Admin'};
+const HR=['Sen','Sel','Rab','Kam','Jum','Sab','Min'];
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const wDate=()=>new Date().toLocaleDateString('en-CA',{timeZone:TZ});
+const fmt=t=>t?new Date(t).toLocaleTimeString('id-ID',{timeZone:TZ,hour:'2-digit',minute:'2-digit'}):'-';
+const note=(t,e)=>{const d=document.createElement('div');d.className='msg'+(e?' e':'');d.textContent=t;$('#toast').append(d);setTimeout(()=>d.remove(),6000)};
+const pos=()=>new Promise((ok,no)=>navigator.geolocation?navigator.geolocation.getCurrentPosition(ok,()=>no(Error('Izinkan akses lokasi di browser, lalu coba lagi.')),{enableHighAccuracy:true,timeout:15000}):no(Error('Perangkat tidak mendukung lokasi.')));
+$('#out').onclick=async()=>{await db.auth.signOut();location.reload()};
+
+async function start(){
+  const {data:{session}}=await db.auth.getSession();
+  if(!session)return login();
+  $('#out').classList.remove('hide');
+  const r=await db.from('profiles').select('*').eq('id',session.user.id).maybeSingle();
+  if(r.error||!r.data){
+    app.innerHTML='<div class="box msg e">Profil akun belum terbentuk. Pastikan schema.sql sudah dijalankan seluruhnya, lalu keluar dan masuk lagi.'+(r.error?'<br>'+esc(r.error.message):'')+'</div>';
+    return;
+  }
+  me=r.data;
+  const ro=await db.from('opd').select('*').order('nama'); opds=ro.data||[];
+  const o=opds.find(x=>x.id===me.opd_id);
+  $('#sub').textContent=`${me.nama||'Pegawai'} · ${ROLE[me.role]} · ${o?o.nama:'Belum ada OPD'}`;
+  const t=[['beranda','Absen'],['rekap','Rekap']];
+  if(me.role!=='pegawai')t.push(['pegawai','Pegawai'],['atur','Pengaturan']);
+  if(me.role==='super_admin')t.push(['opd','Daftar OPD']);
+  $('#nav').innerHTML=t.map(([k,v])=>`<button data-k="${k}">${v}</button>`).join('');
+  $('#nav').classList.remove('hide');
+  $('#nav').onclick=e=>{if(e.target.dataset.k){tab=e.target.dataset.k;show()}};
+  tab='beranda';show();
+}
+function show(){
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.k===tab));
+  ({beranda,rekap,pegawai,atur,opd:daftarOpd})[tab]();
+}
+function login(){
+  app.innerHTML=`<div class="box"><h3>Masuk</h3><label>Email<input id="em" type="email" autocomplete="username"></label><label>Kata sandi<input id="pw" type="password" autocomplete="current-password"></label>
+  <button class="b" id="in">Masuk</button> <button class="b g" id="rg">Daftar akun baru</button></div>
+  <div class="box hide" id="rf"><h3>Daftar pegawai</h3><label>Nama lengkap<input id="nm"></label><label>NIP<input id="nip" inputmode="numeric"></label>
+  <button class="b" id="go">Buat akun</button><p>Isi email dan kata sandi di kotak Masuk (minimal 6 karakter). Setelah mendaftar, admin akan menempatkan Bapak/Ibu ke OPD masing-masing.</p></div>`;
+  $('#in').onclick=async()=>{
+    const {error}=await db.auth.signInWithPassword({email:$('#em').value.trim(),password:$('#pw').value});
+    error?note(error.message==='Email not confirmed'?'Email belum dikonfirmasi. Cek kotak masuk email.':'Email atau kata sandi salah.',1):start();
+  };
+  $('#rg').onclick=()=>$('#rf').classList.toggle('hide');
+  $('#go').onclick=async()=>{
+    if(!$('#nm').value.trim()||!$('#nip').value.trim())return note('Nama dan NIP wajib diisi.',1);
+    const {data,error}=await db.auth.signUp({email:$('#em').value.trim(),password:$('#pw').value,options:{data:{nama:$('#nm').value.trim(),nip:$('#nip').value.trim()}}});
+    if(error)return note(error.message,1);
+    data.session?start():note('Akun dibuat. Cek email untuk konfirmasi, lalu masuk.');
+  };
+}
+async function beranda(){
+  const {data:a}=await db.from('absensi').select('*').eq('user_id',me.id).eq('tanggal',wDate()).maybeSingle();
+  app.innerHTML=`<div class="box"><div class="clock" id="ck"></div><div>${new Date().toLocaleDateString('id-ID',{timeZone:TZ,dateStyle:'full'})} (WITA)</div>
+  <p>Datang: <b>${fmt(a?.jam_datang)}</b> &nbsp; Pulang: <b>${fmt(a?.jam_pulang)}</b> ${a?.status?`&nbsp; (${esc(a.status)})`:''}</p>
+  ${me.opd_id?`<button class="b big" id="dt" ${a?.jam_datang?'disabled':''}>Absen datang</button><br><br><button class="b big g" id="pl" ${!a?.jam_datang||a?.jam_pulang?'disabled':''}>Absen pulang</button>`:'<p class="msg e">Akun Bapak/Ibu belum ditempatkan di OPD. Hubungi admin.</p>'}</div>`;
+  const tick=()=>{const c=$('#ck');if(c)c.textContent=new Date().toLocaleTimeString('id-ID',{timeZone:TZ})};tick();
+  const iv=setInterval(()=>{if(!$('#ck'))clearInterval(iv);else tick()},1000);
+  if($('#dt'))$('#dt').onclick=()=>absen('datang');
+  if($('#pl'))$('#pl').onclick=()=>absen('pulang');
+}
+async function absen(jenis){
+  app.querySelectorAll('button.big').forEach(b=>b.disabled=true);
+  try{
+    const p=await pos();
+    const {data,error}=await db.rpc('absen',{jenis,p_lat:p.coords.latitude,p_lng:p.coords.longitude});
+    if(error)throw error;
+    await beranda();
+    note('Absen '+jenis+' berhasil'+(data&&data.status?' ('+data.status+')':'')+'.');
+  }catch(e){
+    note(e.message||'Absen gagal.',1);
+    beranda();
+  }
+}
+async function rekap(){
+  const bl=wDate().slice(0,7), su=me.role==='super_admin';
+  const opt=su?`<label>OPD<select id="fo"><option value="">Semua OPD</option>${opds.map(o=>`<option value="${o.id}">${esc(o.nama)}</option>`).join('')}</select></label>`:'';
+  const kec=su?`<label>Kecamatan<select id="fk"><option value="">Semua</option>${[...new Set(opds.map(o=>o.kecamatan).filter(Boolean))].map(k=>`<option>${esc(k)}</option>`).join('')}</select></label>`:'';
+  app.innerHTML=`<div class="box"><div class="row"><label>Bulan<input type="month" id="fb" value="${bl}"></label>${opt}${kec}</div><button class="b" id="cr">Tampilkan</button> <button class="b g" id="csv">Unduh CSV</button></div><div class="box tw" id="tb"></div>`;
+  let rows=[];
+  const load=async()=>{
+    const b=$('#fb').value; if(!/^\d{4}-\d{2}$/.test(b))return note('Pilih bulan terlebih dahulu.',1);
+    const [y,m]=b.split('-').map(Number), nx=new Date(Date.UTC(y,m,1)).toISOString().slice(0,10);
+    let q=db.from('absensi').select('*,profiles(nama,nip),opd(nama,kecamatan)').gte('tanggal',b+'-01').lt('tanggal',nx).order('tanggal',{ascending:false}).limit(5000);
+    if($('#fo')&&$('#fo').value)q=q.eq('opd_id',$('#fo').value);
+    const r=await q; if(r.error)return note(r.error.message,1);
+    const fk=$('#fk')?$('#fk').value:'';
+    rows=(r.data||[]).filter(x=>!fk||(x.opd&&x.opd.kecamatan===fk));
+    $('#tb').innerHTML=`<table><tr><th>Tanggal</th><th>Nama</th><th>OPD</th><th>Datang</th><th>Pulang</th><th>Status</th></tr>${rows.map(x=>`<tr><td>${x.tanggal}</td><td>${esc(x.profiles?.nama)}</td><td>${esc(x.opd?.nama)}</td><td>${fmt(x.jam_datang)}</td><td>${fmt(x.jam_pulang)}</td><td>${esc(x.status)}</td></tr>`).join('')||'<tr><td colspan="6">Belum ada data bulan ini.</td></tr>'}</table>`;
+  };
+  $('#cr').onclick=load;load();
+  const cv=v=>{let s=String(v??'');if(/^[=+\-@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+  $('#csv').onclick=()=>{
+    if(!rows.length)return note('Tidak ada data untuk diunduh.',1);
+    const c=['Tanggal,NIP,Nama,OPD,Kecamatan,Datang,Pulang,Status',...rows.map(x=>[x.tanggal,x.profiles?.nip,x.profiles?.nama,x.opd?.nama,x.opd?.kecamatan,fmt(x.jam_datang),fmt(x.jam_pulang),x.status].map(cv).join(','))].join('\n');
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+c],{type:'text/csv;charset=utf-8'}));a.download='rekap-absensi.csv';a.click();
+  };
+}
+async function pegawai(){
+  const r=await db.from('profiles').select('*').order('nama'); if(r.error)return note(r.error.message,1);
+  const su=me.role==='super_admin';
+  app.innerHTML=`<div class="box tw" id="pg"><table><tr><th>Nama</th><th>NIP</th><th>OPD</th><th>Peran</th></tr>${(r.data||[]).map(p=>`<tr><td>${esc(p.nama)}</td><td>${esc(p.nip)}</td><td>${su?`<select data-id="${p.id}" data-f="opd_id"><option value="">-</option>${opds.map(o=>`<option value="${o.id}" ${o.id===p.opd_id?'selected':''}>${esc(o.nama)}</option>`).join('')}</select>`:esc(opds.find(o=>o.id===p.opd_id)?.nama)}</td><td>${su?`<select data-id="${p.id}" data-f="role">${Object.entries(ROLE).map(([k,v])=>`<option value="${k}" ${k===p.role?'selected':''}>${v}</option>`).join('')}</select>`:ROLE[p.role]}</td></tr>`).join('')}</table></div>`;
+  $('#pg').onchange=async e=>{
+    const s=e.target; if(!s.dataset.f)return;
+    const v=s.dataset.f==='opd_id'?(s.value?Number(s.value):null):s.value;
+    const {error}=await db.from('profiles').update({[s.dataset.f]:v}).eq('id',s.dataset.id);
+    error?note(error.message,1):note('Tersimpan.');
+  };
+}
+async function atur(){
+  let oid=me.role==='super_admin'?(opds[0]&&opds[0].id):me.opd_id;
+  if(!oid){app.innerHTML='<div class="box msg e">Belum ada OPD. Super Admin perlu menambah OPD dulu, atau akun ini belum ditempatkan.</div>';return}
+  const draw=async()=>{
+    const [lk,jm]=await Promise.all([db.from('lokasi_kantor').select('*').eq('opd_id',oid).order('id'),db.from('jam_kerja').select('*').eq('opd_id',oid).maybeSingle()]);
+    const j=jm.data||{masuk:'07:30',pulang:'15:30',toleransi_menit:15,hari_kerja:[1,2,3,4,5]};
+    app.innerHTML=`<div class="box">${me.role==='super_admin'?`<label>OPD<select id="po">${opds.map(o=>`<option value="${o.id}" ${o.id===oid?'selected':''}>${esc(o.nama)}</option>`).join('')}</select></label>`:''}
+    <h3>Jam kerja</h3><div class="row"><label>Masuk<input type="time" id="jm" value="${j.masuk.slice(0,5)}"></label><label>Pulang<input type="time" id="jp" value="${j.pulang.slice(0,5)}"></label><label>Toleransi (menit)<input type="number" id="jt" min="0" value="${j.toleransi_menit}"></label></div>
+    <p>Hari kerja</p><div class="row" id="hk">${HR.map((h,i)=>`<label><input type="checkbox" value="${i+1}" ${j.hari_kerja.includes(i+1)?'checked':''}>${h}</label>`).join('')}</div>
+    <button class="b" id="sj">Simpan jam kerja</button></div>
+    <div class="box"><h3>Lokasi kantor</h3><div class="tw"><table><tr><th>Nama</th><th>Lat</th><th>Lng</th><th>Radius</th><th></th></tr>${(lk.data||[]).map(k=>`<tr><td>${esc(k.nama)}</td><td>${k.lat}</td><td>${k.lng}</td><td>${k.radius_m} m</td><td><button class="b g" data-del="${k.id}">Hapus</button></td></tr>`).join('')||'<tr><td colspan="5">Belum ada lokasi.</td></tr>'}</table></div>
+    <div class="row"><label>Nama<input id="ln" placeholder="Kantor utama"></label><label>Lat<input id="la" inputmode="decimal"></label><label>Lng<input id="lo" inputmode="decimal"></label><label>Radius (m)<input id="lr" type="number" min="10" value="100"></label></div>
+    <button class="b g" id="gp">Pakai lokasi saya sekarang</button> <button class="b" id="al">Tambah lokasi</button></div>`;
+    if($('#po'))$('#po').onchange=e=>{oid=Number(e.target.value);draw()};
+    $('#sj').onclick=async()=>{
+      const hk=[...document.querySelectorAll('#hk input:checked')].map(x=>Number(x.value));
+      if(!hk.length)return note('Pilih minimal satu hari kerja.',1);
+      const {error}=await db.from('jam_kerja').upsert({opd_id:oid,masuk:$('#jm').value,pulang:$('#jp').value,toleransi_menit:Number($('#jt').value)||0,hari_kerja:hk});
+      error?note(error.message,1):note('Jam kerja tersimpan.');
+    };
+    $('#gp').onclick=async()=>{try{const p=await pos();$('#la').value=p.coords.latitude;$('#lo').value=p.coords.longitude}catch(e){note(e.message,1)}};
+    $('#al').onclick=async()=>{
+      const la=parseFloat($('#la').value),lo=parseFloat($('#lo').value),rd=parseInt($('#lr').value,10);
+      if(isNaN(la)||isNaN(lo)||isNaN(rd))return note('Lat, Lng, dan Radius harus berupa angka.',1);
+      const {error}=await db.from('lokasi_kantor').insert({opd_id:oid,nama:$('#ln').value.trim()||'Kantor',lat:la,lng:lo,radius_m:rd});
+      error?note(error.message,1):draw();
+    };
+    app.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+      const {error}=await db.from('lokasi_kantor').delete().eq('id',b.dataset.del);error?note(error.message,1):draw();
+    });
+  };
+  draw();
+}
+async function daftarOpd(){
+  app.innerHTML=`<div class="box tw"><table><tr><th>Nama OPD</th><th>Jenis</th><th>Kecamatan</th></tr>${opds.map(o=>`<tr><td>${esc(o.nama)}</td><td>${esc(o.jenis)}</td><td>${esc(o.kecamatan)}</td></tr>`).join('')}</table></div>
+  <div class="box"><h3>Tambah OPD / Kecamatan</h3><div class="row"><label>Nama<input id="on"></label><label>Jenis<select id="oj"><option>OPD</option><option>Kecamatan</option><option>UPTD</option></select></label><label>Kecamatan<input id="ok" placeholder="mis. Praya, Pringgarata"></label></div><button class="b" id="ao">Tambah</button></div>`;
+  $('#ao').onclick=async()=>{
+    if(!$('#on').value.trim())return note('Nama wajib diisi.',1);
+    const {error}=await db.from('opd').insert({nama:$('#on').value.trim(),jenis:$('#oj').value,kecamatan:$('#ok').value.trim()||null});
+    if(error)return note(error.message,1);
+    const r=await db.from('opd').select('*').order('nama');opds=r.data||[];daftarOpd();
+  };
+}
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(SIAP)start();
+else app.innerHTML='<div class="box msg e"><b>Langkah terakhir:</b> buka index.html dengan editor teks, lalu isi SUPABASE_URL dan SUPABASE_KEY di bagian atas script (ambil dari Supabase &gt; Project Settings &gt; API). Setelah itu simpan dan buka lagi.</div>';
+</script></body></html>
